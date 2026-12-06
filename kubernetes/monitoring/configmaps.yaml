@@ -1,0 +1,188 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-values
+  namespace: monitoring
+data:
+  values.yaml: |
+    server:
+      global:
+        scrape_interval: 15s
+        evaluation_interval: 15s
+      persistentVolume:
+        enabled: false
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: 500m
+          memory: 1Gi
+      service:
+        type: ClusterIP
+        port: 80
+    extraScrapeConfigs: |
+      - job_name: 'jenkins'
+        metrics_path: '/prometheus/'
+        scrape_interval: 10s
+        static_configs:
+          - targets: ['host.docker.internal:8080']
+      - job_name: 'jenkins-docker-exporter'
+        scrape_interval: 10s
+        static_configs:
+          - targets: ['host.docker.internal:9101']
+            labels:
+              instance: 'jenkins' 
+    alertmanager:
+      enabled: true
+      persistentVolume:
+        enabled: false
+      config:
+        route:
+          receiver: gmail-alert
+          group_wait: 30s
+          group_interval: 5m
+          repeat_interval: 3h
+        receivers:
+        - name: gmail-alert
+          email_configs:
+          - to: aitiddir9hajar@gmail.com
+            send_resolved: true
+        global:
+          smtp_smarthost: smtp.gmail.com:587
+          smtp_from: aitiddir9hajar@gmail.com
+          smtp_auth_username: aitiddir9hajar@gmail.com
+          smtp_require_tls: true
+    pushgateway:
+      enabled: false
+    serverFiles:
+      alerting_rules.yml:
+        groups:
+        - name: taskmanager-alerts
+          rules:
+          - alert: PodDown
+            expr: kube_deployment_status_replicas_available{namespace="taskmanager", deployment=~"backend|frontend"} == 0
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Déploiement {{ $labels.deployment }} sans pod disponible"
+              description: "Le déploiement {{ $labels.deployment }} est à 0 replica disponible depuis 2 minutes."
+          - alert: MicroservicePodDown
+            expr: kube_deployment_status_replicas_available{namespace="microservices", deployment=~"api-gateway|authentication-service|user-service|task-service|notification-service|frontend-microservice"} == 0
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Microservice {{ $labels.deployment }} sans pod disponible"
+              description: "Le déploiement {{ $labels.deployment }} est à 0 replica disponible depuis 2 minutes."
+          - alert: HighCPUUsage
+            expr: rate(container_cpu_usage_seconds_total{namespace="taskmanager"}[5m]) > 0.7
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "CPU élevé sur {{ $labels.pod }}"
+              description: "Utilisation CPU au-dessus de 70% depuis 5 minutes."
+          - alert: MicroserviceHighCPUUsage
+            expr: rate(container_cpu_usage_seconds_total{namespace="microservices"}[5m]) > 0.7
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "CPU élevé sur {{ $labels.pod }} (microservices)"
+              description: "Utilisation CPU au-dessus de 70% depuis 5 minutes."
+          - alert: HighMemoryUsage
+            expr: container_memory_usage_bytes{namespace="taskmanager"} / container_spec_memory_limit_bytes{namespace="taskmanager"} > 0.85
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Mémoire élevée sur {{ $labels.pod }}"
+              description: "Utilisation mémoire au-dessus de 85% depuis 5 minutes."
+          - alert: MicroserviceHighMemoryUsage
+            expr: container_memory_usage_bytes{namespace="microservices"} / container_spec_memory_limit_bytes{namespace="microservices"} > 0.85
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Mémoire élevée sur {{ $labels.pod }} (microservices)"
+              description: "Utilisation mémoire au-dessus de 85% depuis 5 minutes."
+          - alert: HPAMaxedOut
+            expr: kube_horizontalpodautoscaler_status_current_replicas >= kube_horizontalpodautoscaler_spec_max_replicas
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "HPA {{ $labels.horizontalpodautoscaler }} au maximum"
+              description: "Le HPA tourne au max de replicas depuis 10 minutes."
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-values
+  namespace: monitoring
+data:
+  values.yaml: |
+    initChownData:
+      enabled: false
+    securityContext:
+      runAsUser: 472
+      runAsGroup: 472
+      fsGroup: 472
+    persistence:
+      enabled: true
+      type: pvc
+      storageClassName: standard
+      accessModes:
+        - ReadWriteOnce
+      size: 1Gi
+    adminPassword: admin
+    service:
+      type: ClusterIP
+      port: 80
+    livenessProbe:
+      httpGet:
+        path: /api/health
+        port: 3000
+      initialDelaySeconds: 120
+      periodSeconds: 15
+      failureThreshold: 10
+      timeoutSeconds: 5
+    readinessProbe:
+      httpGet:
+        path: /api/health
+        port: 3000
+      initialDelaySeconds: 90
+      periodSeconds: 10
+      failureThreshold: 10
+      timeoutSeconds: 5
+    podAnnotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "3000"
+      prometheus.io/path: "/metrics"
+    sidecar:
+      dashboards:
+        enabled: true
+        label: grafana_dashboard
+        labelValue: "1"
+    datasources:
+      datasources.yaml:
+        apiVersion: 1
+        datasources:
+        - name: Prometheus
+          type: prometheus
+          url: http://prometheus-server.monitoring.svc.cluster.local
+          access: proxy
+          isDefault: true
+        - name: Loki
+          type: loki
+          url: http://loki.monitoring.svc.cluster.local:3100
+          access: proxy
+    grafana.ini:
+      server:
+        root_url: "http://grafana.local"
+      auth:
+        disable_login_form: false
+      auth.anonymous:
+        enabled: false
