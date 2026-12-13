@@ -166,6 +166,7 @@ data:
         enabled: true
         label: grafana_dashboard
         labelValue: "1"
+        searchNamespace: ALL
     datasources:
       datasources.yaml:
         apiVersion: 1
